@@ -1,0 +1,452 @@
+diff --git a/package.blood b/package.blood
+index 68c264d..58ad463 100644
+--- a/package.blood
++++ b/package.blood
+@@ -5,6 +5,6 @@ Package {
+     caps: []
+     test_caps: [.Fs]
+     ffi: Ffi {
+-        symbols: ["spl_*", "calloc", "free", "fopen", "fread", "fwrite", "fclose", "getenv", "mkdir", "@indirect", "objc_*", "sel_registerName", "class_*", "ivar_getOffset", "object_getClass", "CG*", "MTLCreateSystemDefaultDevice"]
++        symbols: ["spl_*", "calloc", "free", "fopen", "fread", "fwrite", "fclose", "getenv", "mkdir", "@indirect", "objc_*", "sel_registerName", "class_*", "ivar_getOffset", "object_getClass", "CG*", "MTLCreateSystemDefaultDevice", "GetModuleHandleA", "LoadCursorA", "GetClassInfoA", "RegisterClassA", "CreateWindowExA", "DestroyWindow", "ShowWindow", "SetWindowPos", "GetClientRect", "SetWindowLongPtrA", "GetWindowLongPtrA", "SetTimer", "KillTimer", "InvalidateRect", "BeginPaint", "EndPaint", "SetStretchBltMode", "SetBrushOrgEx", "StretchDIBits", "SetCapture", "ReleaseCapture", "DefWindowProcA"]
+     }
+ }
+diff --git a/src/gui.blood b/src/gui.blood
+index ac909b8..0059a07 100644
+--- a/src/gui.blood
++++ b/src/gui.blood
+@@ -11,11 +11,12 @@
+ namespace spacelab.gui
+ 
+ /// Whether this build can show a window at all.
+-pub fn available() -> bool { std.os.target() is .MacOs }
++pub fn available() -> bool { std.os.target() is .MacOs || std.os.target() is .Windows }
+ 
+ /// Close the window if it is open. Safe to call when it is not.
+-pub fn close(mut st: spacelab.plugin.State) needs { std.Unsafe, Mac } {
++pub fn close(mut st: spacelab.plugin.State) needs { std.Unsafe, Mac, Win32 } {
+     if std.os.target() is .MacOs { mac_close(mut st) }
++    else if std.os.target() is .Windows { win_close(mut st) }
+ }
+ 
+ const LOGICAL_W: u32 = 1116     // the panel at one screen point per two image pixels
+@@ -42,16 +43,27 @@ fn is_cocoa(api: Option<std.ffi.CStr>) -> bool {
+     if api is .Some(a) { (a.to_str() ?? "") == "cocoa" } else { false }
+ }
+ 
++fn is_win32(api: Option<std.ffi.CStr>) -> bool {
++    if api is .Some(a) { (a.to_str() ?? "") == "win32" } else { false }
++}
++
++fn api_ok(api: Option<std.ffi.CStr>) -> bool {
++    if std.os.target() is .MacOs { is_cocoa(api) }
++    else if std.os.target() is .Windows { is_win32(api) }
++    else { false }
++}
++
+ @export("spl_gui_is_api_supported")
+ pub fn is_api_supported(st: spacelab.plugin.State, api: Option<std.ffi.CStr>, is_floating: bool) -> bool {
+-    available() && !is_floating && is_cocoa(api)
++    available() && !is_floating && api_ok(api)
+ }
+ 
+ @export("spl_gui_get_preferred_api")
+ pub fn get_preferred_api(st: spacelab.plugin.State, api: std.ffi.MutPtr<u64>, is_floating: std.ffi.MutPtr<bool>) -> bool {
+     if !available() { return false }
++    let name = if std.os.target() is .Windows { c"win32".as_ptr() } else { c"cocoa".as_ptr() }
+     provide { std.Unsafe } {
+-        if !api.is_null() { api.write(c"cocoa".as_ptr()) }
++        if !api.is_null() { api.write(name) }
+         if !is_floating.is_null() { is_floating.write(false) }
+     }
+     true
+@@ -59,13 +71,13 @@ pub fn get_preferred_api(st: spacelab.plugin.State, api: std.ffi.MutPtr<u64>, is
+ 
+ @export("spl_gui_create")
+ pub fn create(mut st: spacelab.plugin.State, api: Option<std.ffi.CStr>, is_floating: bool) -> bool {
+-    if !available() || is_floating || !is_cocoa(api) { return false }
++    if !available() || is_floating || !api_ok(api) { return false }
+     provide { std.Unsafe } { provide { spacelab.plugin.Files } { spacelab.plugin.attach_default(mut st) } }
+ }
+ 
+ @export("spl_gui_destroy")
+ pub fn destroy(mut st: spacelab.plugin.State) {
+-    provide { std.Unsafe } { provide { Mac } { close(mut st) } }
++    provide { std.Unsafe } { provide { Mac, Win32 } { close(mut st) } }
+ }
+ 
+ @export("spl_gui_set_scale")
+@@ -114,6 +126,8 @@ pub fn adjust_size(st: spacelab.plugin.State, width: std.ffi.MutPtr<u32>, height
+ pub fn set_size(mut st: spacelab.plugin.State, width: u32, height: u32) -> bool {
+     if std.os.target() is .MacOs {
+         provide { Mac } { mac_resize(mut st, width.to_f64(), height.to_f64()) }
++    } else if std.os.target() is .Windows {
++        provide { Win32 } { win_resize(mut st, width.to_i32(), height.to_i32()) }
+     }
+     true
+ }
+@@ -122,6 +136,8 @@ pub fn set_size(mut st: spacelab.plugin.State, width: u32, height: u32) -> bool
+ pub fn set_parent(mut st: spacelab.plugin.State, window: Window) -> bool {
+     if std.os.target() is .MacOs {
+         provide { std.Unsafe } { provide { Mac } { mac_open(mut st, window.handle) } }
++    } else if std.os.target() is .Windows {
++        provide { std.Unsafe } { provide { Win32 } { win_open(mut st, window.handle) } }
+     } else { false }
+ }
+ 
+@@ -132,10 +148,16 @@ pub fn set_transient(mut st: spacelab.plugin.State, window: Window) -> bool { fa
+ pub fn suggest_title(mut st: spacelab.plugin.State, title: Option<std.ffi.CStr>) {}
+ 
+ @export("spl_gui_show")
+-pub fn show(mut st: spacelab.plugin.State) -> bool { true }
++pub fn show(mut st: spacelab.plugin.State) -> bool {
++    if std.os.target() is .Windows { provide { Win32 } { win_show(st, true) } }
++    true
++}
+ 
+ @export("spl_gui_hide")
+-pub fn hide(mut st: spacelab.plugin.State) -> bool { true }
++pub fn hide(mut st: spacelab.plugin.State) -> bool {
++    if std.os.target() is .Windows { provide { Win32 } { win_show(st, false) } }
++    true
++}
+ 
+ // ---- macOS -----------------------------------------------------------------------------------
+ 
+@@ -195,11 +217,11 @@ pub extern service Mac {
+ }
+ 
+ /// Calls back into the plugin with the instance address a view carries.
+-@target(os: "macos")
+ extern service Back {
+     fn mouse(st: u64, kind: u32, x: f64, y: f64, fine: bool) = "spl_editor_mouse"
+     fn frame(st: u64) -> u64 = "spl_editor_frame"
+     fn present(st: u64) -> bool = "spl_editor_present"
++    fn scratch(st: u64) -> u64 = "spl_editor_scratch"
+ }
+ 
+ /// The view class, registered on first use. Its one instance variable holds the plugin instance.
+@@ -586,3 +608,284 @@ pub fn view_tick(view: u64, cmd: u64, timer: u64) {
+         Mac.space_release(space)
+     } }
+ }
++
++// ---- Windows ---------------------------------------------------------------------------------
++
++@repr(C)
++@derive(Copy)
++pub struct WinRect { left: i32, top: i32, right: i32, bottom: i32 }
++
++@repr(C)
++@derive(Copy)
++pub struct WinClass {
++    style: u32,
++    lpfn_wnd_proc: u64,
++    cb_cls_extra: i32,
++    cb_wnd_extra: i32,
++    h_instance: u64,
++    h_icon: u64,
++    h_cursor: u64,
++    hbr_background: u64,
++    lpsz_menu_name: u64,
++    lpsz_class_name: u64,
++}
++
++@repr(C)
++@derive(Copy)
++pub struct BitmapInfoHeader {
++    bi_size: u32,
++    bi_width: i32,
++    bi_height: i32,
++    bi_planes: u16,
++    bi_bit_count: u16,
++    bi_compression: u32,
++    bi_size_image: u32,
++    bi_x_pels: i32,
++    bi_y_pels: i32,
++    bi_clr_used: u32,
++    bi_clr_important: u32,
++    bmi_colors: u32,
++}
++
++@repr(C)
++@derive(Copy)
++pub struct PaintStruct {
++    hdc: u64,
++    f_erase: i32,
++    rc_left: i32,
++    rc_top: i32,
++    rc_right: i32,
++    rc_bottom: i32,
++    f_restore: i32,
++    f_inc_update: i32,
++    r0: u64, r1: u64, r2: u64, r3: u64,
++}
++
++@target(os: "windows")
++pub extern service Win32 {
++    fn get_module_handle(name: u64) -> u64 = "GetModuleHandleA"
++    fn load_cursor(hinst: u64, id: u64) -> u64 = "LoadCursorA"
++    fn get_class_info(hinst: u64, name: std.ffi.CStr, mut wc: WinClass) -> i32 = "GetClassInfoA"
++    fn register_class(wc: WinClass) -> u16 = "RegisterClassA"
++    fn create_window(ex_style: u32, cls: std.ffi.CStr, title: std.ffi.CStr, style: u32,
++                     x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, hinst: u64, param: u64) -> u64 = "CreateWindowExA"
++    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
++    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow"
++    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
++    fn get_client_rect(hwnd: u64, mut rect: WinRect) -> i32 = "GetClientRect"
++    fn set_window_long_ptr(hwnd: u64, idx: i32, val: u64) -> u64 = "SetWindowLongPtrA"
++    fn get_window_long_ptr(hwnd: u64, idx: i32) -> u64 = "GetWindowLongPtrA"
++    fn set_timer(hwnd: u64, id: u64, ms: u32, proc: u64) -> u64 = "SetTimer"
++    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer"
++    fn invalidate_rect(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect"
++    fn begin_paint(hwnd: u64, mut ps: PaintStruct) -> u64 = "BeginPaint"
++    fn end_paint(hwnd: u64, ps: PaintStruct) -> i32 = "EndPaint"
++    fn set_stretch_blt_mode(hdc: u64, mode: i32) -> i32 = "SetStretchBltMode"
++    fn set_brush_org_ex(hdc: u64, x: i32, y: i32, pt: u64) -> i32 = "SetBrushOrgEx"
++    fn stretch_di_bits(hdc: u64, dx: i32, dy: i32, dw: i32, dh: i32,
++                       sx: i32, sy: i32, sw: i32, sh: i32,
++                       bits: u64, bmi: BitmapInfoHeader, usage: u32, rop: u32) -> i32 = "StretchDIBits"
++    fn set_capture(hwnd: u64) -> u64 = "SetCapture"
++    fn release_capture() -> i32 = "ReleaseCapture"
++    fn def_window_proc(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 = "DefWindowProcA"
++    fn alloc_bytes(n: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "calloc"
++    fn free_bytes(p: u64) = "free"
++    @c_symbol("spl_win_proc") fn imp_wnd_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
++}
++
++const GWLP_USERDATA: i32 = -21
++const WM_PAINT: u32 = 0x000F
++const WM_ERASEBKGND: u32 = 0x0014
++const WM_TIMER: u32 = 0x0113
++const WM_MOUSEMOVE: u32 = 0x0200
++const WM_LBUTTONDOWN: u32 = 0x0201
++const WM_LBUTTONUP: u32 = 0x0202
++
++fn win_register(hinst: u64) -> bool needs { std.Unsafe, Win32 } {
++    if std.os.target() is .Windows {
++        let existing = WinClass {
++            style: 0, lpfn_wnd_proc: 0, cb_cls_extra: 0, cb_wnd_extra: 0,
++            h_instance: 0, h_icon: 0, h_cursor: 0, hbr_background: 0,
++            lpsz_menu_name: 0, lpsz_class_name: 0,
++        }
++        if Win32.get_class_info(hinst, c"SpaceLabView", mut existing) != 0 { return true }
++        let wc = WinClass {
++            style: 0x0003, // CS_VREDRAW | CS_HREDRAW
++            lpfn_wnd_proc: Win32.imp_wnd_proc().raw(),
++            cb_cls_extra: 0,
++            cb_wnd_extra: 0,
++            h_instance: hinst,
++            h_icon: 0,
++            h_cursor: Win32.load_cursor(0, 32512), // IDC_ARROW
++            hbr_background: 0,
++            lpsz_menu_name: 0,
++            lpsz_class_name: c"SpaceLabView".as_ptr(),
++        }
++        Win32.register_class(wc) != 0
++    } else { false }
++}
++
++fn win_open(mut st: spacelab.plugin.State, parent: u64) -> bool needs { std.Unsafe, Win32 } {
++    if std.os.target() is .Windows {
++        if parent == 0 || st.editor.fb == 0 { return false }
++        win_close(mut st)
++        let hinst = Win32.get_module_handle(0)
++        if !win_register(hinst) { return false }
++        let rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 }
++        let _ = Win32.get_client_rect(parent, mut rect)
++        let cw = rect.right - rect.left
++        let ch = rect.bottom - rect.top
++        let w = if cw > 0 { cw } else { LOGICAL_W.to_i32() }
++        let h = if ch > 0 { ch } else { LOGICAL_H.to_i32() }
++        // WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
++        let hwnd = Win32.create_window(0, c"SpaceLabView", c"SpaceLab", 0x56000000,
++                                       0, 0, w, h, parent, 0, hinst, 0)
++        if hwnd == 0 { return false }
++        if st.gpu_scratch == 0 {
++            st.gpu_scratch = Win32.alloc_bytes(std.ffi.CSize.from_u64(spacelab.ui.FB_BYTES), std.ffi.CSize.from_u64(1))
++        }
++        let _ = Win32.set_window_long_ptr(hwnd, GWLP_USERDATA, st.self_addr)
++        let _ = Win32.set_timer(hwnd, 1, 33, 0)
++        st.view = hwnd
++        true
++    } else { false }
++}
++
++fn win_close(mut st: spacelab.plugin.State) needs { std.Unsafe, Win32 } {
++    if std.os.target() is .Windows {
++        if st.view != 0 {
++            let _ = Win32.kill_timer(st.view, 1)
++            let _ = Win32.set_window_long_ptr(st.view, GWLP_USERDATA, 0)
++            let _ = Win32.destroy_window(st.view)
++            st.view = 0
++        }
++        if st.gpu_scratch != 0 {
++            Win32.free_bytes(st.gpu_scratch)
++            st.gpu_scratch = 0
++        }
++    }
++}
++
++fn win_resize(mut st: spacelab.plugin.State, w: i32, h: i32) needs { Win32 } {
++    if std.os.target() is .Windows {
++        if st.view == 0 { return }
++        // SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE = 0x0016
++        let _ = Win32.set_window_pos(st.view, 0, 0, 0, w, h, 0x0016)
++    }
++}
++
++fn win_show(st: spacelab.plugin.State, vis: bool) needs { Win32 } {
++    if std.os.target() is .Windows {
++        if st.view == 0 { return }
++        let _ = Win32.show_window(st.view, if vis { 5 } else { 0 })
++    }
++}
++
++fn sign_i16(v: u64) -> f64 {
++    let u = (v & 0xFFFF).to_i32()
++    if u >= 32768 { (u - 65536).to_f64() } else { u.to_f64() }
++}
++
++fn win_forward(hwnd: u64, wp: u64, lp: i64, kind: u32) needs { std.Unsafe, Win32, Back } {
++    if std.os.target() is .Windows {
++        let st = Win32.get_window_long_ptr(hwnd, GWLP_USERDATA)
++        if st == 0 { return }
++        let rc = WinRect { left: 0, top: 0, right: 0, bottom: 0 }
++        let _ = Win32.get_client_rect(hwnd, mut rc)
++        let cw = (rc.right - rc.left).to_f64()
++        let ch = (rc.bottom - rc.top).to_f64()
++        if cw <= 0.0 || ch <= 0.0 { return }
++        let raw = lp.to_u64()
++        let x = sign_i16(raw)
++        let y = sign_i16(raw >> 16)
++        let fine = (wp & 0x0004) != 0 // MK_SHIFT
++        Back.mouse(st, kind, x / cw * spacelab.ui.FB_W.to_f64(), y / ch * spacelab.ui.FB_H.to_f64(), fine)
++    }
++}
++
++fn win_paint(hwnd: u64) needs { std.Unsafe, Win32, Back } {
++    if std.os.target() is .Windows {
++        let ps = PaintStruct {
++            hdc: 0, f_erase: 0, rc_left: 0, rc_top: 0, rc_right: 0, rc_bottom: 0,
++            f_restore: 0, f_inc_update: 0, r0: 0, r1: 0, r2: 0, r3: 0,
++        }
++        let hdc = Win32.begin_paint(hwnd, mut ps)
++        let st_addr = Win32.get_window_long_ptr(hwnd, GWLP_USERDATA)
++        if st_addr != 0 && hdc != 0 {
++            let pixels = Back.frame(st_addr)
++            if pixels != 0 {
++                let dst_addr = Back.scratch(st_addr)
++                if dst_addr != 0 {
++                    // Convert RGBA8 to BGRA8 for Windows GDI 32-bit DIB
++                    let src = std.ffi.Ptr<u32>.from_raw(pixels)
++                    let dst = std.ffi.MutPtr<u32>.from_raw(dst_addr)
++                    let n = spacelab.ui.FB_W * spacelab.ui.FB_H
++                    for i in 0..n {
++                        let px = src.read_at(i)
++                        let bgra = (px & 0xFF00FF00) | ((px & 0xFF) << 16) | ((px >> 16) & 0xFF)
++                        dst.write_at(i, bgra)
++                    }
++                    let rc = WinRect { left: 0, top: 0, right: 0, bottom: 0 }
++                    let _ = Win32.get_client_rect(hwnd, mut rc)
++                    let cw = rc.right - rc.left
++                    let ch = rc.bottom - rc.top
++                    if cw > 0 && ch > 0 {
++                        let bmi = BitmapInfoHeader {
++                            bi_size: 40,
++                            bi_width: spacelab.ui.FB_W.to_i32(),
++                            bi_height: -(spacelab.ui.FB_H.to_i32()),
++                            bi_planes: 1,
++                            bi_bit_count: 32,
++                            bi_compression: 0,
++                            bi_size_image: 0,
++                            bi_x_pels: 0,
++                            bi_y_pels: 0,
++                            bi_clr_used: 0,
++                            bi_clr_important: 0,
++                            bmi_colors: 0,
++                        }
++                        let _ = Win32.set_stretch_blt_mode(hdc, 4) // HALFTONE
++                        let _ = Win32.set_brush_org_ex(hdc, 0, 0, 0)
++                        let _ = Win32.stretch_di_bits(hdc, 0, 0, cw, ch,
++                            0, 0, spacelab.ui.FB_W.to_i32(), spacelab.ui.FB_H.to_i32(),
++                            dst_addr, bmi, 0, 0x00CC0020) // DIB_RGB_COLORS, SRCCOPY
++                    }
++                }
++            }
++        }
++        let _ = Win32.end_paint(hwnd, ps)
++    }
++}
++
++@c_fn("spl_win_proc")
++@target(os: "windows")
++pub fn win_proc(hwnd: u64, msg: u32, wp: u64, lp: i64) -> i64 {
++    provide { std.Unsafe } { provide { Win32, Back } {
++        if msg == WM_ERASEBKGND { return 1 }
++        if msg == WM_TIMER {
++            let _ = Win32.invalidate_rect(hwnd, 0, 0)
++            return 0
++        }
++        if msg == WM_PAINT {
++            win_paint(hwnd)
++            return 0
++        }
++        if msg == WM_LBUTTONDOWN {
++            let _ = Win32.set_capture(hwnd)
++            win_forward(hwnd, wp, lp, 0)
++            let _ = Win32.invalidate_rect(hwnd, 0, 0)
++            return 0
++        }
++        if msg == WM_MOUSEMOVE {
++            win_forward(hwnd, wp, lp, 1)
++            return 0
++        }
++        if msg == WM_LBUTTONUP {
++            let _ = Win32.release_capture()
++            win_forward(hwnd, wp, lp, 2)
++            let _ = Win32.invalidate_rect(hwnd, 0, 0)
++            return 0
++        }
++        Win32.def_window_proc(hwnd, msg, wp, lp)
++    } }
++}
+diff --git a/src/plugin.blood b/src/plugin.blood
+index 35b8e39..b7835a3 100644
+--- a/src/plugin.blood
++++ b/src/plugin.blood
+@@ -959,6 +959,7 @@ pub extern service Files {
+ /// other for 1; with `dir`, the folder it is in. Returns false with no home folder.
+ fn settings_path(mut path: [u8; 1280], which: u64, dir: bool) -> bool needs { std.Unsafe, Files } {
+     let home = Files.getenv(c"HOME")
++    if home == 0 { home = Files.getenv(c"USERPROFILE") }
+     if home == 0 { return false }
+     let hp = std.ffi.Ptr<u8>.from_raw(home)
+     let n: u64 = 0
+@@ -1032,7 +1033,7 @@ fn save_settings(st: State) -> bool needs { std.Unsafe, Files } {
+             // ~/.config may not be there yet
+             let up: [u8; 1280] = dir
+             let cut: u64 = 0
+-            for i in 0..1279 { if up[i] == '/' && up[i + 1] != 0 { cut = i } }
++            for i in 0..1279 { if (up[i] == '/' || up[i] == '\\') && up[i + 1] != 0 { cut = i } }
+             up[cut] = 0
+             let _ = Files.mkdir(up, 493)
+         }
+@@ -1049,7 +1050,7 @@ fn save_settings(st: State) -> bool needs { std.Unsafe, Files } {
+ /// Free everything an instance owns besides itself and its queue. Called through C from destroy.
+ @export("spl_teardown")
+ pub fn teardown(mut st: State) {
+-    provide { std.Unsafe } { provide { spacelab.gui.Mac } { spacelab.gui.close(mut st) } }
++    provide { std.Unsafe } { provide { spacelab.gui.Mac, spacelab.gui.Win32 } { spacelab.gui.close(mut st) } }
+     provide { std.Unsafe } { provide { Files } { release_editor(mut st) } }
+ }
+ 
+@@ -1224,6 +1225,9 @@ pub fn editor_mouse(mut st: State, kind: u32, x: f64, y: f64, fine: bool) {
+     st.editor.nact = 0
+ }
+ 
++@export("spl_editor_scratch")
++pub fn editor_scratch(st: State) -> u64 { st.gpu_scratch }
++
+ /// Compose the frame for the patch as it is now and return its RGBA8 pixels (0 when the editor
+ /// has no images). The buffer belongs to the instance and is reused by the next call.
+ @export("spl_editor_frame")

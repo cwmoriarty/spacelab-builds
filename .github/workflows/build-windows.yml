@@ -1,0 +1,138 @@
+name: build-windows
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # daily check against upstream zerosize-audio/spacelab
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: windows-x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout spacelab-builds
+        uses: actions/checkout@v4
+        with:
+          path: builds
+
+      - name: Checkout upstream zerosize-audio/spacelab
+        uses: actions/checkout@v4
+        with:
+          repository: zerosize-audio/spacelab
+          ref: main
+          path: spacelab
+
+      - name: Apply Win32 GUI patch
+        working-directory: spacelab
+        run: git apply ../builds/win32-gui.patch
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld mingw-w64 cmake python3-pip
+          python3 -m pip install --user --break-system-packages pillow
+
+      - name: Install Blood 0.0.22
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install xwin and fetch Windows SDK/CRT
+        run: |
+          cargo install --locked xwin
+          xwin --accept-license splat --output "$HOME/.xwin"
+
+      - name: Generate editor assets
+        working-directory: spacelab
+        run: python3 scripts/make_assets.py
+
+      - name: Build SpaceLab.clap (windows-x64)
+        working-directory: spacelab
+        run: |
+          mkdir -p build /tmp/wrap
+          clang-18 --target=x86_64-pc-windows-msvc -O2 -c shim/clap_tables.c -o build/clap_tables.obj
+          cat << 'EOF' > /tmp/wrap/clang-18
+          #!/bin/sh
+          for arg in "$@"; do
+            if [ "$arg" = "-shared" ]; then
+              exec /usr/bin/clang-18 "$@" \
+                "$GITHUB_WORKSPACE/spacelab/build/clap_tables.obj" \
+                -Xlinker /EXPORT:clap_entry,DATA \
+                -L"$HOME/.xwin/crt/lib/x86_64" \
+                -L"$HOME/.xwin/sdk/lib/ucrt/x86_64" \
+                -L"$HOME/.xwin/sdk/lib/um/x86_64" \
+                -luser32 -lgdi32
+            fi
+          done
+          exec /usr/bin/clang-18 "$@"
+          EOF
+          chmod +x /tmp/wrap/clang-18
+          PATH="/tmp/wrap:$HOME/.blood/bin:$PATH" blood build spacelab --target windows-x64 --emit cdylib -o build/SpaceLab.clap
+
+      - name: Build SpaceLab.vst3 (windows-x64, static)
+        working-directory: spacelab
+        run: |
+          DEPS=build/deps
+          mkdir -p "$DEPS"
+          git clone -q https://github.com/free-audio/clap-wrapper.git "$DEPS/clap-wrapper"
+          git -C "$DEPS/clap-wrapper" checkout -q c3a2531a5e66572b4246fc64271e2103d0de37bb
+          git clone -q --depth 1 --branch v3.8.0_build_66 \
+            --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$DEPS/vst3sdk"
+          git clone -q --depth 1 --branch 1.2.11 https://github.com/free-audio/clap.git "$DEPS/clap"
+          cmake -S "$DEPS/clap-wrapper" -B build/vst3-win \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc-win32 \
+            -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++-win32 \
+            -DCMAKE_RC_COMPILER=x86_64-w64-mingw32-windres \
+            -DCMAKE_SHARED_MODULE_PREFIX="" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -static" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCLAP_SDK_ROOT="$PWD/$DEPS/clap" \
+            -DVST3_SDK_ROOT="$PWD/$DEPS/vst3sdk" \
+            -DCLAP_WRAPPER_OUTPUT_NAME=SpaceLab \
+            -DCLAP_WRAPPER_BUILD_TESTS=OFF
+          cmake --build build/vst3-win --config Release -j"$(nproc)"
+
+      - name: Package Windows archive
+        working-directory: spacelab
+        run: |
+          STAGE=build/stage/SpaceLab-windows-x86_64
+          mkdir -p "$STAGE/SpaceLab.clap.assets" build/dist
+          cp build/SpaceLab.clap "$STAGE/"
+          cp assets/plate.rgb assets/knob_big.rgb assets/knob_small.rgb assets/font.a8 "$STAGE/SpaceLab.clap.assets/"
+          cp assets/knob_big_a.rgba assets/knob_small_a.rgba assets/plate_albedo.rgb assets/plate_shape.rgba assets/knob_big_g.rgba assets/knob_big_s.rgba assets/knob_small_g.rgba assets/knob_small_s.rgba "$STAGE/SpaceLab.clap.assets/" 2>/dev/null || true
+          cp build/vst3-win/libSpaceLab.vst3 "$STAGE/SpaceLab.vst3"
+          cp README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md "$STAGE/"
+          python3 - << 'PY'
+          import os, zipfile
+          root = 'build/stage'
+          with zipfile.ZipFile('build/dist/SpaceLab-windows-x86_64.zip', 'w', zipfile.ZIP_DEFLATED) as zf:
+              for dirpath, _, filenames in os.walk(os.path.join(root, 'SpaceLab-windows-x86_64')):
+                  for fn in sorted(filenames):
+                      full = os.path.join(dirpath, fn)
+                      zf.write(full, os.path.relpath(full, root))
+          PY
+
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          UPSTREAM_SHA=$(git -C spacelab rev-parse --short HEAD)
+          VER=$(sed -n 's/^ *version: "\(.*\)"/\1/p' spacelab/package.blood)
+          TAG="v${VER}"
+          gh release delete "$TAG" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create "$TAG" spacelab/build/dist/SpaceLab-windows-x86_64.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "SpaceLab ${VER} (Windows x86-64, experimental)" \
+            --notes "Automated Windows x86-64 cross-compile of [zerosize-audio/spacelab](https://github.com/zerosize-audio/spacelab) at commit \`${UPSTREAM_SHA}\` with \`win32-gui.patch\` applied."
