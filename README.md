@@ -5,14 +5,14 @@ Experimental Windows x86-64 builds of [zerosize-audio/spacelab](https://github.c
 ## Latest Build
 
 - **Version:** `v0.1.6`
-- **Upstream commit:** [`c048603`](https://github.com/zerosize-audio/spacelab/commit/c04860372bf63042424425ba836ce8a2c79df389)
+- **Upstream commit:** [`c048603`](https://github.com/zerosize-audio/spacelab/commit/c04860372bf63042424425ba836ce8a2c79df389) + Win32 `HWND` GUI backend in Blood
 - **Target:** Windows x86-64 (`x86_64-pc-windows-msvc` for `SpaceLab.clap`, `x86_64-w64-mingw32` static for `SpaceLab.vst3`)
 - **Download:** [`dist/SpaceLab-windows-x86_64.zip`](https://github.com/cwmoriarty/spacelab-builds/raw/main/dist/SpaceLab-windows-x86_64.zip)
 
 ## Notes
 
-- **Experimental / Untested on Windows:** Upstream SpaceLab only targets macOS and Linux in CI. This Windows build was cross-compiled on Linux using Blood 0.0.22 (`--target windows-x64`), `lld-link` with Windows SDK/CRT libraries (`xwin`), and `clap-wrapper` for VST3.
-- **No custom editor GUI:** SpaceLab's custom editor window is currently macOS-only; on Windows, use your DAW's generic parameter view.
+- **Win32 GUI:** Includes a native Win32 `HWND` / GDI (`StretchDIBits`) editor backend written in Blood (`src/gui.blood`), driving SpaceLab's software panel/cable renderer at 30 fps with mouse + Shift fine-control support.
+- **Experimental / Untested on Windows:** Cross-compiled on Linux using Blood 0.0.22 (`--target windows-x64`), `lld-link` with Windows SDK/CRT libraries (`xwin`), and `clap-wrapper` for VST3. Not yet tested on Windows hardware.
 - **Runtime requirement:** `SpaceLab.clap` links against the standard Microsoft Visual C++ Redistributable (`VCRUNTIME140.dll`) and Windows UCRT.
 
 ## Install (Windows x86-64)
