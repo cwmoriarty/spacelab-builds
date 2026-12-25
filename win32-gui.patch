@@ -1,5 +1,5 @@
 diff --git a/package.blood b/package.blood
-index 68c264d..58ad463 100644
+index 68c264d..003635f 100644
 --- a/package.blood
 +++ b/package.blood
 @@ -5,6 +5,6 @@ Package {
@@ -7,11 +7,11 @@ index 68c264d..58ad463 100644
      test_caps: [.Fs]
      ffi: Ffi {
 -        symbols: ["spl_*", "calloc", "free", "fopen", "fread", "fwrite", "fclose", "getenv", "mkdir", "@indirect", "objc_*", "sel_registerName", "class_*", "ivar_getOffset", "object_getClass", "CG*", "MTLCreateSystemDefaultDevice"]
-+        symbols: ["spl_*", "calloc", "free", "fopen", "fread", "fwrite", "fclose", "getenv", "mkdir", "@indirect", "objc_*", "sel_registerName", "class_*", "ivar_getOffset", "object_getClass", "CG*", "MTLCreateSystemDefaultDevice", "GetModuleHandleA", "LoadCursorA", "GetClassInfoA", "RegisterClassA", "CreateWindowExA", "DestroyWindow", "ShowWindow", "SetWindowPos", "GetClientRect", "SetWindowLongPtrA", "GetWindowLongPtrA", "SetTimer", "KillTimer", "InvalidateRect", "BeginPaint", "EndPaint", "SetStretchBltMode", "SetBrushOrgEx", "StretchDIBits", "SetCapture", "ReleaseCapture", "DefWindowProcA"]
++        symbols: ["spl_*", "calloc", "free", "fopen", "fread", "fwrite", "fclose", "getenv", "mkdir", "@indirect", "objc_*", "sel_registerName", "class_*", "ivar_getOffset", "object_getClass", "CG*", "MTLCreateSystemDefaultDevice", "GetModuleHandleA", "GetModuleHandleExA", "LoadCursorA", "GetClassInfoA", "RegisterClassA", "CreateWindowExA", "DestroyWindow", "ShowWindow", "SetWindowPos", "GetClientRect", "SetWindowLongPtrA", "GetWindowLongPtrA", "SetTimer", "KillTimer", "InvalidateRect", "BeginPaint", "EndPaint", "SetStretchBltMode", "SetBrushOrgEx", "StretchDIBits", "SetCapture", "ReleaseCapture", "DefWindowProcA"]
      }
  }
 diff --git a/src/gui.blood b/src/gui.blood
-index ac909b8..0059a07 100644
+index ac909b8..f83e46a 100644
 --- a/src/gui.blood
 +++ b/src/gui.blood
 @@ -11,11 +11,12 @@
@@ -75,7 +75,20 @@ index ac909b8..0059a07 100644
  }
  
  @export("spl_gui_set_scale")
-@@ -114,6 +126,8 @@ pub fn adjust_size(st: spacelab.plugin.State, width: std.ffi.MutPtr<u32>, height
+@@ -76,9 +88,10 @@ pub fn set_scale(mut st: spacelab.plugin.State, scale: f64) -> bool {
+ 
+ @export("spl_gui_get_size")
+ pub fn get_size(st: spacelab.plugin.State, width: std.ffi.MutPtr<u32>, height: std.ffi.MutPtr<u32>) -> bool {
++    let s = if std.os.target() is .Windows && st.scale > 0.0 { st.scale } else { 1.0 }
+     provide { std.Unsafe } {
+-        if !width.is_null() { width.write(LOGICAL_W) }
+-        if !height.is_null() { height.write(LOGICAL_H) }
++        if !width.is_null() { width.write((LOGICAL_W.to_f64() * s + 0.5).to_u32()) }
++        if !height.is_null() { height.write((LOGICAL_H.to_f64() * s + 0.5).to_u32()) }
+     }
+     true
+ }
+@@ -114,6 +127,8 @@ pub fn adjust_size(st: spacelab.plugin.State, width: std.ffi.MutPtr<u32>, height
  pub fn set_size(mut st: spacelab.plugin.State, width: u32, height: u32) -> bool {
      if std.os.target() is .MacOs {
          provide { Mac } { mac_resize(mut st, width.to_f64(), height.to_f64()) }
@@ -84,7 +97,7 @@ index ac909b8..0059a07 100644
      }
      true
  }
-@@ -122,6 +136,8 @@ pub fn set_size(mut st: spacelab.plugin.State, width: u32, height: u32) -> bool
+@@ -122,6 +137,8 @@ pub fn set_size(mut st: spacelab.plugin.State, width: u32, height: u32) -> bool
  pub fn set_parent(mut st: spacelab.plugin.State, window: Window) -> bool {
      if std.os.target() is .MacOs {
          provide { std.Unsafe } { provide { Mac } { mac_open(mut st, window.handle) } }
@@ -93,7 +106,7 @@ index ac909b8..0059a07 100644
      } else { false }
  }
  
-@@ -132,10 +148,16 @@ pub fn set_transient(mut st: spacelab.plugin.State, window: Window) -> bool { fa
+@@ -132,10 +149,16 @@ pub fn set_transient(mut st: spacelab.plugin.State, window: Window) -> bool { fa
  pub fn suggest_title(mut st: spacelab.plugin.State, title: Option<std.ffi.CStr>) {}
  
  @export("spl_gui_show")
@@ -112,7 +125,7 @@ index ac909b8..0059a07 100644
  
  // ---- macOS -----------------------------------------------------------------------------------
  
-@@ -195,11 +217,11 @@ pub extern service Mac {
+@@ -195,11 +218,11 @@ pub extern service Mac {
  }
  
  /// Calls back into the plugin with the instance address a view carries.
@@ -125,7 +138,7 @@ index ac909b8..0059a07 100644
  }
  
  /// The view class, registered on first use. Its one instance variable holds the plugin instance.
-@@ -586,3 +608,284 @@ pub fn view_tick(view: u64, cmd: u64, timer: u64) {
+@@ -586,3 +609,295 @@ pub fn view_tick(view: u64, cmd: u64, timer: u64) {
          Mac.space_release(space)
      } }
  }
@@ -182,9 +195,14 @@ index ac909b8..0059a07 100644
 +    r0: u64, r1: u64, r2: u64, r3: u64,
 +}
 +
++@repr(C)
++@derive(Copy)
++pub struct HMod { h: u64 }
++
 +@target(os: "windows")
 +pub extern service Win32 {
 +    fn get_module_handle(name: u64) -> u64 = "GetModuleHandleA"
++    fn get_module_handle_ex(flags: u32, addr: u64, mut out: HMod) -> i32 = "GetModuleHandleExA"
 +    fn load_cursor(hinst: u64, id: u64) -> u64 = "LoadCursorA"
 +    fn get_class_info(hinst: u64, name: std.ffi.CStr, mut wc: WinClass) -> i32 = "GetClassInfoA"
 +    fn register_class(wc: WinClass) -> u16 = "RegisterClassA"
@@ -250,7 +268,13 @@ index ac909b8..0059a07 100644
 +    if std.os.target() is .Windows {
 +        if parent == 0 || st.editor.fb == 0 { return false }
 +        win_close(mut st)
-+        let hinst = Win32.get_module_handle(0)
++        let hm = HMod { h: 0 }
++        // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 6
++        let hinst = if Win32.get_module_handle_ex(6, Win32.imp_wnd_proc().raw(), mut hm) != 0 && hm.h != 0 {
++            hm.h
++        } else {
++            Win32.get_module_handle(0)
++        }
 +        if !win_register(hinst) { return false }
 +        let rect = WinRect { left: 0, top: 0, right: 0, bottom: 0 }
 +        let _ = Win32.get_client_rect(parent, mut rect)
