@@ -7,7 +7,7 @@ Experimental Windows x86-64 builds of [zerosize-audio/spacelab](https://github.c
 - **Version:** `v0.1.6`
 - **Upstream commit:** [`c048603`](https://github.com/zerosize-audio/spacelab/commit/c04860372bf63042424425ba836ce8a2c79df389)
 - **Target:** Windows x86-64 (`x86_64-pc-windows-msvc` for `SpaceLab.clap`, `x86_64-w64-mingw32` static for `SpaceLab.vst3`)
-- **Download:** See [Releases](https://github.com/cwmoriarty/spacelab-builds/releases)
+- **Download:** [`dist/SpaceLab-windows-x86_64.zip`](https://github.com/cwmoriarty/spacelab-builds/raw/main/dist/SpaceLab-windows-x86_64.zip)
 
 ## Notes
 
