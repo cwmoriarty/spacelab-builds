@@ -105,11 +105,11 @@ jobs:
         working-directory: spacelab
         run: |
           STAGE=build/stage/SpaceLab-windows-x86_64
-          mkdir -p "$STAGE/SpaceLab.clap.assets" build/dist
+          mkdir -p "$STAGE/SpaceLab.clap.assets" "$STAGE/SpaceLab.vst3/Contents/x86_64-win" build/dist
           cp build/SpaceLab.clap "$STAGE/"
           cp assets/plate.rgb assets/knob_big.rgb assets/knob_small.rgb assets/font.a8 "$STAGE/SpaceLab.clap.assets/"
           cp assets/knob_big_a.rgba assets/knob_small_a.rgba assets/plate_albedo.rgb assets/plate_shape.rgba assets/knob_big_g.rgba assets/knob_big_s.rgba assets/knob_small_g.rgba assets/knob_small_s.rgba "$STAGE/SpaceLab.clap.assets/" 2>/dev/null || true
-          cp build/vst3-win/libSpaceLab.vst3 "$STAGE/SpaceLab.vst3"
+          cp build/vst3-win/libSpaceLab.vst3 "$STAGE/SpaceLab.vst3/Contents/x86_64-win/SpaceLab.vst3"
           cp README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md "$STAGE/"
           python3 - << 'PY'
           import os, zipfile
